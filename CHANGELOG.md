@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+## [1.1.4] — 2026-12-30
+
+### Исправлено
+- Маршруты запрашиваются для всех видимых бортов (до 24), а не только для
+  пяти ближайших к центру — линия теперь есть у каждого борта в кадре.
+- Линии идут от самолёта к аэропорту назначения, поэтому не сходятся пучком
+  в одном аэропорту.
+- Линии стали ярко-оранжевыми и толще, стрелки направления крупнее и светлые;
+  изгиб дуги добавлен также для вертикальных маршрутов.
+
 ## [1.1.3] — 2026-12-30
 
 ### Исправлено
@@ -73,7 +83,8 @@
 - Настройки: координаты вручную, масштаб, подписи и следы.
 - Установщик `install.bat`.
 
-[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.4
 [1.1.3]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.3
 [1.1.2]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.2
 [1.1.1]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.1
