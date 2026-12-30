@@ -17,10 +17,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Установить .NET SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
 
@@ -75,7 +75,7 @@ jobs:
         run: Compress-Archive -Path artifacts/publish -DestinationPath FlightRadarScreensaver-win-x64.zip
 
       - name: Приложить сборку
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: FlightRadarScreensaver-win-x64
           path: FlightRadarScreensaver-win-x64.zip
