@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-30
+
 ### Добавлено
 - Маршрут рейса «откуда–куда» в карточке самолёта (adsbdb.com): аэропорты
   вылета/прилёта, город и авиакомпания; на карте — линия между аэропортами
@@ -47,5 +49,6 @@
 - Настройки: координаты вручную, масштаб, подписи и следы.
 - Установщик `install.bat`.
 
-[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.0
 [1.0.0]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.0.0
