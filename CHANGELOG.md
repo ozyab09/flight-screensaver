@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+## [1.1.1] — 2026-12-30
+
+### Исправлено
+- Релизный архив теперь содержит только файлы, необходимые для работы и
+  установки заставки: без .NET runtime, `.pdb`, XML-документации,
+  `README.md`/`LICENSE` и вложенной папки `publish`.
+- В заметки релиза добавлена инструкция по установке и пояснение про
+  автоматические ссылки GitHub «Source code».
+
 ## [1.1.0] — 2026-12-30
 
 ### Добавлено
@@ -49,6 +58,7 @@
 - Настройки: координаты вручную, масштаб, подписи и следы.
 - Установщик `install.bat`.
 
-[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.1
 [1.1.0]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.0
 [1.0.0]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.0.0

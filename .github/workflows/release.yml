@@ -38,20 +38,23 @@ jobs:
           "value=$tag" >> $env:GITHUB_OUTPUT
           Write-Host "Тег релиза: $tag"
 
-      - name: Собрать самодостаточную версию
+      - name: Собрать релизную версию
         run: >-
           dotnet publish FlightRadarScreensaver/FlightRadarScreensaver.csproj
-          -c Release -r win-x64 --self-contained true -o artifacts/publish
+          -c Release -o artifacts/publish
 
       - name: Подготовить пакет
         shell: pwsh
         run: |
           $publish = 'artifacts/publish'
           Copy-Item "$publish/FlightRadarScreensaver.exe" "$publish/FlightRadarScreensaver.scr"
-          Copy-Item 'README.md' "$publish/README.md"
-          Copy-Item 'LICENSE'   "$publish/LICENSE"
 
-          Compress-Archive -Path $publish -DestinationPath "FlightRadarScreensaver-${{ steps.tag.outputs.value }}-win-x64.zip"
+          # В архив попадают только файлы, нужные для работы и установки заставки:
+          # без .NET runtime, отладочных символов, XML-документации и README/LICENSE.
+          Remove-Item "$publish/*.pdb", "$publish/*.xml", "$publish/README.md", "$publish/LICENSE" -ErrorAction SilentlyContinue
+
+          # Содержимое publish кладём в корень архива (без вложенной папки publish)
+          Compress-Archive -Path "$publish/*" -DestinationPath "FlightRadarScreensaver-${{ steps.tag.outputs.value }}-win-x64.zip"
 
       - name: Подготовить заметки релиза
         shell: pwsh
@@ -75,13 +78,24 @@ jobs:
             $fallback = @(
               "## $version",
               '',
-              'Сборка заставки FlightRadar Screensaver.',
-              '',
-              '**Установка:** распакуйте архив, запустите install.bat от имени',
-              'администратора, затем выберите заставку в desk.cpl.'
+              'Сборка заставки FlightRadar Screensaver.'
             )
             Set-Content -Path $notesPath -Value $fallback -Encoding UTF8
           }
+
+          $download = "FlightRadarScreensaver-$version-win-x64.zip"
+          $header = @(
+            '## Установка',
+            '',
+            "Скачайте **$download** из раздела Assets ниже и распакуйте в любую папку.",
+            'Запустите `install.bat` от имени администратора и выберите заставку в `desk.cpl`.',
+            'Ссылки «Source code (zip/tar.gz)» — автоматические архивы исходников GitHub, это не готовая заставка.',
+            '',
+            '---',
+            ''
+          )
+          $body = Get-Content $notesPath -Raw
+          (($header -join "`n") + "`n" + $body) | Set-Content -Path $notesPath -Encoding UTF8
 
           Write-Host "Заметки релиза:"
           Get-Content $notesPath
