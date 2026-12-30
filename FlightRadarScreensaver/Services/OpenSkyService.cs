@@ -2,9 +2,20 @@ using FlightRadarScreensaver.Models;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System.Globalization;
+using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 
 namespace FlightRadarScreensaver.Services;
+
+public sealed class FlightFetchResult
+{
+    public bool Success { get; init; }
+    public bool RateLimited { get; init; }
+    public string? Error { get; init; }
+    public List<FlightData> Flights { get; init; } = new();
+}
 
 public class OpenSkyService
 {
@@ -12,6 +23,7 @@ public class OpenSkyService
     private const int MaxFlights = 1200;
 
     private readonly HttpClient _httpClient;
+    private readonly HttpClient _fallbackClient;
     private readonly SettingsService _settingsService;
 
     public OpenSkyService(SettingsService settingsService)
@@ -22,9 +34,54 @@ public class OpenSkyService
             Timeout = TimeSpan.FromSeconds(15)
         };
         _httpClient.DefaultRequestHeaders.Add("User-Agent", "FlightRadarScreensaver/1.0");
+        _fallbackClient = CreateFallbackClient();
     }
 
-    public async Task<List<FlightData>> GetFlightsAsync(double lat, double lon, int zoom, CancellationToken ct = default)
+    private static HttpClient CreateFallbackClient()
+    {
+        // В .NET сначала пробуем IPv4: api.adsb.lol отдаёт IPv6, который в РФ-сетях
+        // часто недоступен и привод к таймауту.
+        var handler = new SocketsHttpHandler
+        {
+            ConnectCallback = async (context, token) =>
+            {
+                var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token);
+                var ordered = addresses
+                    .OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+                    .ToList();
+                Exception? last = null;
+
+                foreach (var address in ordered)
+                {
+                    var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                    {
+                        NoDelay = true
+                    };
+                    try
+                    {
+                        await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), token);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        last = ex;
+                        socket.Dispose();
+                    }
+                }
+
+                throw last ?? new IOException("No address available for " + context.DnsEndPoint.Host);
+            }
+        };
+
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(12)
+        };
+        client.DefaultRequestHeaders.Add("User-Agent", "FlightRadarScreensaver/1.0");
+        return client;
+    }
+
+    public async Task<FlightFetchResult> GetFlightsAsync(double lat, double lon, int zoom, CancellationToken ct = default)
     {
         var (minLat, maxLat, minLon, maxLon) = CalculateBoundingBox(lat, lon, zoom);
 
@@ -33,25 +90,118 @@ public class OpenSkyService
         try
         {
             var response = await _httpClient.GetAsync(url, ct);
-            if (!response.IsSuccessStatusCode)
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                // Область не поддерживается или превышен лимит — берём общую картину
-                response = await _httpClient.GetAsync("https://opensky-network.org/api/states/all", ct);
+                App.Log("OpenSky rate limit 429 (bbox)");
+                return new FlightFetchResult { Success = false, RateLimited = true, Error = "429 Too Many Requests" };
             }
 
-            response.EnsureSuccessStatusCode();
+            if (!response.IsSuccessStatusCode)
+            {
+                // Область не поддерживается — один раз пробуем общую картину.
+                response = await _httpClient.GetAsync("https://opensky-network.org/api/states/all", ct);
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    App.Log("OpenSky rate limit 429 (global)");
+                    return new FlightFetchResult { Success = false, RateLimited = true, Error = "429 Too Many Requests" };
+                }
+
+                response.EnsureSuccessStatusCode();
+            }
+
             var json = await response.Content.ReadAsStringAsync(ct);
             var data = JsonConvert.DeserializeObject<OpenSkyResponse>(json);
             var flights = data?.ParseStates() ?? new List<FlightData>();
 
             App.Log($"OpenSky request bbox=[{minLat:F2}..{maxLat:F2}, {minLon:F2}..{maxLon:F2}] -> {flights.Count} aircraft");
 
-            return Limit(flights, lat, lon, MaxFlights);
+            return new FlightFetchResult
+            {
+                Success = true,
+                Flights = Limit(flights, lat, lon, MaxFlights)
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"OpenSky API error: {ex.Message}");
             App.Log("OpenSky request FAILED: " + ex.Message);
+            return new FlightFetchResult { Success = false, Error = ex.Message };
+        }
+    }
+
+    /// <summary>
+    /// Запасной источник на случай лимита/недоступности OpenSky.
+    /// Бесплатный api.adsb.lol, радиус 250 морских миль.
+    /// </summary>
+    public async Task<List<FlightData>> GetFallbackFlightsAsync(double lat, double lon, int zoom, CancellationToken ct = default)
+    {
+        var url = string.Format(CultureInfo.InvariantCulture,
+            "https://api.adsb.lol/v2/point/{0:F4}/{1:F4}/250", lat, lon);
+
+        try
+        {
+            var json = await _fallbackClient.GetStringAsync(url, ct);
+            var root = JObject.Parse(json);
+            var ac = root["ac"] as JArray;
+            var flights = new List<FlightData>();
+
+            if (ac != null)
+            {
+                foreach (var item in ac)
+                {
+                    if (item is not JObject o) continue;
+
+                    var lat2 = TryGetDouble(o["lat"]);
+                    var lon2 = TryGetDouble(o["lon"]);
+                    if (lat2 == null || lon2 == null) continue;
+
+                    var altToken = o["alt_baro"];
+                    var onGround = (altToken?.Type == JTokenType.String
+                                    && altToken.ToString().Equals("ground", StringComparison.OrdinalIgnoreCase))
+                                   || (o["ground"]?.Type == JTokenType.Boolean && o["ground"]!.Value<bool>());
+
+                    double? altBaro = altToken?.Type == JTokenType.String ? null : TryGetDouble(altToken);
+                    var gs = TryGetDouble(o["gs"]);
+                    var track = TryGetDouble(o["track"])
+                                ?? TryGetDouble(o["true_heading"])
+                                ?? TryGetDouble(o["calc_track"]);
+                    var vertical = TryGetDouble(o["baro_rate"]) ?? TryGetDouble(o["geom_rate"]);
+                    var altGeom = TryGetDouble(o["alt_geom"]);
+
+                    flights.Add(new FlightData
+                    {
+                        Icao24 = o["hex"]?.ToString() ?? "",
+                        Callsign = (o["flight"]?.ToString() ?? "").Trim(),
+                        OriginCountry = "",
+                        LastContact = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                        Longitude = lon2,
+                        Latitude = lat2,
+                        BaroAltitude = altBaro * 0.3048,
+                        OnGround = onGround,
+                        Velocity = gs * 0.514444,
+                        TrueTrack = track,
+                        VerticalRate = vertical * 0.00508,
+                        GeoAltitude = altGeom.HasValue ? (int?)Math.Round(altGeom.Value * 0.3048) : null,
+                        Squawk = o["squawk"]?.ToString(),
+                        PositionSource = 0
+                    });
+                }
+            }
+
+            App.Log($"adsb.lol fallback -> {flights.Count} aircraft");
+            return Limit(flights, lat, lon, MaxFlights);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            App.Log("adsb.lol fallback FAILED: " + ex.Message);
             return new List<FlightData>();
         }
     }
