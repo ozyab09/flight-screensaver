@@ -160,8 +160,8 @@
                 var labels = 0;
                 var labelRects = [];   // занятые прямоугольники подписей
 
-                // Маршрут и трек выбранного борта — под самолётами
-                drawSelectedRouteAndTrack(ctx, m, labelRects);
+                // Маршруты и треки — под самолётами
+                drawSelectedRouteAndTrack(ctx, m, cw, ch);
 
                 // Следы рисуем первыми, чтобы самолёты были поверх
                 if (showTrails) {
@@ -304,12 +304,12 @@
 
         // Схематичная линия маршрута (аэропорт вылета → аэропорт прилёта),
         // фактический трек борта и подписи аэропортов.
-        function drawSelectedRouteAndTrack(ctx, m, labelRects) {
+        function drawSelectedRouteAndTrack(ctx, m, cw, ch) {
             if (!aircraft) return;
 
             aircraft.forEach(function (f) {
                 if (f === selected) return;
-                drawRouteFor(ctx, m, f, false);
+                drawRouteFor(ctx, m, f, false, cw, ch);
             });
 
             aircraft.forEach(function (f) {
@@ -318,9 +318,116 @@
             });
 
             if (selected) {
-                drawRouteFor(ctx, m, selected, true);
+                drawRouteFor(ctx, m, selected, true, cw, ch);
                 drawTrackFor(ctx, m, selected, true);
             }
+        }
+
+        // Обрезка отрезка прямоугольником (Liang–Barsky).
+        function clipSegmentToRect(p0, p1, l, t, r, b) {
+            var x0 = p0.x, y0 = p0.y, x1 = p1.x, y1 = p1.y;
+            var dx = x1 - x0, dy = y1 - y0;
+            var p = [-dx, dx, -dy, dy];
+            var q = [x0 - l, r - x0, y0 - t, b - y0];
+            var u1 = 0, u2 = 1;
+
+            for (var i = 0; i < 4; i++) {
+                if (p[i] === 0) {
+                    if (q[i] < 0) return null;
+                } else {
+                    var u = q[i] / p[i];
+                    if (p[i] < 0) {
+                        if (u > u2) return null;
+                        if (u > u1) u1 = u;
+                    } else {
+                        if (u < u1) return null;
+                        if (u < u2) u2 = u;
+                    }
+                }
+            }
+
+            return [
+                { x: x0 + u1 * dx, y: y0 + u1 * dy },
+                { x: x0 + u2 * dx, y: y0 + u2 * dy }
+            ];
+        }
+
+        function clipPolylineToRect(pts, l, t, r, b) {
+            var runs = [];
+            var current = null;
+
+            for (var i = 0; i < pts.length - 1; i++) {
+                var seg = clipSegmentToRect(pts[i], pts[i + 1], l, t, r, b);
+                if (!seg) {
+                    if (current && current.length > 1) runs.push(current);
+                    current = null;
+                    continue;
+                }
+
+                if (!current) {
+                    current = [seg[0], seg[1]];
+                    continue;
+                }
+
+                var last = current[current.length - 1];
+                if (Math.abs(last.x - seg[0].x) < 0.01 && Math.abs(last.y - seg[0].y) < 0.01) {
+                    current.push(seg[1]);
+                } else {
+                    if (current.length > 1) runs.push(current);
+                    current = [seg[0], seg[1]];
+                }
+            }
+
+            if (current && current.length > 1) runs.push(current);
+            return runs;
+        }
+
+        // На региональном масштабе настоящая геодезическая дуга почти прямая.
+        // Добавляем видимый изгиб к северу, как у длинных дуг на Flightradar24.
+        function bowRouteRun(pts) {
+            if (pts.length < 2) return pts;
+
+            var total = 0;
+            var cum = [0];
+            for (var i = 1; i < pts.length; i++) {
+                var dx = pts[i].x - pts[i - 1].x;
+                var dy = pts[i].y - pts[i - 1].y;
+                total += Math.sqrt(dx * dx + dy * dy);
+                cum.push(total);
+            }
+            if (total < 20) return pts;
+
+            var first = pts[0], last = pts[pts.length - 1];
+            var cx = last.x - first.x, cy = last.y - first.y;
+            var clen = Math.sqrt(cx * cx + cy * cy);
+            if (clen < 1) return pts;
+
+            var horiz = Math.abs(cx) / clen;
+            var bend = Math.min(110, clen * 0.16) * horiz;
+            if (bend < 2) return pts;
+
+            var nx = -cy / clen, ny = cx / clen;
+            if (ny > 0) { nx = -nx; ny = -ny; }   // дуга выгибается к северу (вверх)
+
+            var count = Math.max(8, Math.min(80, Math.ceil(total / 28)));
+            var result = [];
+            var segIndex = 0;
+
+            for (var k = 0; k <= count; k++) {
+                var frac = k / count;
+                var target = total * frac;
+                while (segIndex < pts.length - 2 && cum[segIndex + 1] < target) segIndex++;
+
+                var segLen = cum[segIndex + 1] - cum[segIndex];
+                var t = segLen > 0 ? Math.max(0, Math.min(1, (target - cum[segIndex]) / segLen)) : 0;
+                var p0 = pts[segIndex], p1 = pts[segIndex + 1];
+                var bx = p0.x + (p1.x - p0.x) * t;
+                var by = p0.y + (p1.y - p0.y) * t;
+
+                var offset = Math.sin(Math.PI * frac) * bend;
+                result.push({ x: bx + nx * offset, y: by + ny * offset });
+            }
+            return result;
         }
 
         // Геодезическая дуга между двумя точками (как на Flightradar24):
@@ -425,48 +532,59 @@
             ctx.restore();
         }
 
-        function drawRouteFor(ctx, m, f, isSelected) {
+        function drawRouteFor(ctx, m, f, isSelected, cw, ch) {
             var route = f.route;
             if (!route || !route.found || !route.origin || !route.destination) return;
             if (route.origin.lat == null || route.origin.lon == null ||
                 route.destination.lat == null || route.destination.lon == null) return;
 
-            var pts = buildGeodesicPath(m,
+            var rawPts = buildGeodesicPath(m,
                 route.origin.lat, route.origin.lon,
                 route.destination.lat, route.destination.lon, 48);
-            if (pts.length < 2) return;
+            if (rawPts.length < 2) return;
+
+            var runs = clipPolylineToRect(rawPts, -80, -80, cw + 80, ch + 80);
+            if (!runs.length) return;
 
             var lineColor = isSelected ? "#EA5B0C" : "rgba(234, 91, 12, 0.72)";
 
-            ctx.save();
-            ctx.lineJoin = "round";
-            ctx.lineCap = "round";
+            for (var r = 0; r < runs.length; r++) {
+                var pts = bowRouteRun(runs[r]);
+                if (pts.length < 2) continue;
 
-            // тёмная обводка, чтобы линия читалась на светлых тайлах
-            ctx.strokeStyle = "rgba(3, 12, 20, 0.55)";
-            ctx.lineWidth = isSelected ? 5.2 : 3.8;
-            tracePath(ctx, pts);
-            ctx.stroke();
+                ctx.save();
+                ctx.lineJoin = "round";
+                ctx.lineCap = "round";
 
-            ctx.strokeStyle = lineColor;
-            ctx.lineWidth = isSelected ? 2.8 : 1.8;
-            tracePath(ctx, pts);
-            ctx.stroke();
-            ctx.restore();
+                // тёмная обводка, чтобы линия читалась на светлых тайлах
+                ctx.strokeStyle = "rgba(3, 12, 20, 0.55)";
+                ctx.lineWidth = isSelected ? 5.2 : 3.8;
+                tracePath(ctx, pts);
+                ctx.stroke();
 
-            drawRouteArrows(ctx, pts,
-                isSelected ? "#FFE4CC" : "rgba(255, 228, 204, 0.9)",
-                isSelected ? 7 : 5.5, isSelected ? 90 : 120);
+                ctx.strokeStyle = lineColor;
+                ctx.lineWidth = isSelected ? 2.8 : 1.8;
+                tracePath(ctx, pts);
+                ctx.stroke();
+                ctx.restore();
 
-            var op = pts[0];
-            var dp = pts[pts.length - 1];
+                drawRouteArrows(ctx, pts,
+                    isSelected ? "#FFE4CC" : "rgba(255, 228, 204, 0.9)",
+                    isSelected ? 7 : 5.5, isSelected ? 90 : 120);
+            }
+
+            var op = rawPts[0];
+            var dp = rawPts[rawPts.length - 1];
+            var margin = 40;
 
             if (isSelected) {
                 drawAirportMarker(ctx, op, route.origin);
                 drawAirportMarker(ctx, dp, route.destination);
             } else {
-                drawRouteEndpoint(ctx, op, "#EA5B0C");
-                drawRouteEndpoint(ctx, dp, "#EA5B0C");
+                if (op.x >= -margin && op.x <= cw + margin && op.y >= -margin && op.y <= ch + margin)
+                    drawRouteEndpoint(ctx, op, "#EA5B0C");
+                if (dp.x >= -margin && dp.x <= cw + margin && dp.y >= -margin && dp.y <= ch + margin)
+                    drawRouteEndpoint(ctx, dp, "#EA5B0C");
             }
         }
 

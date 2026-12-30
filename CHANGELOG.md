@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+## [1.1.3] — 2026-12-30
+
+### Исправлено
+- Маршруты теперь визуально изогнуты в пределах экрана: на масштабе Москвы
+  и области геодезическая дуга выглядела прямой. Добавлен заметный изгиб
+  дуги со стрелками направления, как на картах Flightradar24.
+
 ## [1.1.2] — 2026-12-30
 
 ### Изменено
@@ -66,7 +73,8 @@
 - Настройки: координаты вручную, масштаб, подписи и следы.
 - Установщик `install.bat`.
 
-[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.3
 [1.1.2]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.2
 [1.1.1]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.1
 [1.1.0]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.0

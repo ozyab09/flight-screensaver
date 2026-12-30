@@ -39,7 +39,7 @@
 ### Скачать готовое
 
 1. Скачайте архив
-   [`FlightRadarScreensaver-v1.1.2-win-x64.zip`](https://github.com/ozyab09/flight-screensaver/releases/latest)
+   [`FlightRadarScreensaver-v1.1.3-win-x64.zip`](https://github.com/ozyab09/flight-screensaver/releases/latest)
    из раздела [Releases](https://github.com/ozyab09/flight-screensaver/releases)
 2. Распакуйте в любую папку
 3. Запустите **`install.bat`** от имени администратора
