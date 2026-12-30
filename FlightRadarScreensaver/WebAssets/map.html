@@ -83,8 +83,7 @@
         var MAX_RENDERED = 2500;   // предел отрисовки, чтобы не проседать на глобальных зумах
         var MAX_TRAIL = 24;        // длина следа в точках
         var MAX_LABELS = 90;       // предел подписей, иначе кадр превращается в кашу
-        var MAX_AUTO_ROUTES = 5;   // сколько ближайших бортов автоматически показывают маршрут
-        var autoTrackBudget = 3;   // сколько треков автоматически запрашивается за сеанс
+        var MAX_AUTO_ROUTES = 24;  // маршруты для всех видимых бортов (с запасом)
 
         var map = null;
         var tileLayer = null;
@@ -403,11 +402,15 @@
             if (clen < 1) return pts;
 
             var horiz = Math.abs(cx) / clen;
-            var bend = Math.min(110, clen * 0.16) * horiz;
+            var bend = Math.min(130, Math.max(40, clen * 0.20)) * (0.5 + 0.5 * horiz);
             if (bend < 2) return pts;
 
             var nx = -cy / clen, ny = cx / clen;
-            if (ny > 0) { nx = -nx; ny = -ny; }   // дуга выгибается к северу (вверх)
+            if (Math.abs(cx) < Math.abs(cy)) {
+                if (nx < 0) { nx = -nx; ny = -ny; }   // вертикальные дуги — вправо (на восток)
+            } else {
+                if (ny > 0) { nx = -nx; ny = -ny; }   // остальные — к северу (вверх)
+            }
 
             var count = Math.max(8, Math.min(80, Math.ceil(total / 28)));
             var result = [];
@@ -538,15 +541,26 @@
             if (route.origin.lat == null || route.origin.lon == null ||
                 route.destination.lat == null || route.destination.lon == null) return;
 
-            var rawPts = buildGeodesicPath(m,
-                route.origin.lat, route.origin.lon,
+            var startLat, startLon;
+            if (isSelected) {
+                startLat = route.origin.lat;
+                startLon = route.origin.lon;
+            } else {
+                // Для всех видимых бортов линия идёт от самолёта к аэропорту назначения:
+                // не сходится пучком в одном аэропорту и есть у каждого борта.
+                if (!f.latlng) return;
+                startLat = f.latlng.lat;
+                startLon = f.latlng.lng;
+            }
+
+            var rawPts = buildGeodesicPath(m, startLat, startLon,
                 route.destination.lat, route.destination.lon, 48);
             if (rawPts.length < 2) return;
 
             var runs = clipPolylineToRect(rawPts, -80, -80, cw + 80, ch + 80);
             if (!runs.length) return;
 
-            var lineColor = isSelected ? "#EA5B0C" : "rgba(234, 91, 12, 0.72)";
+            var lineColor = isSelected ? "#FFA200" : "#FF8C00";
 
             for (var r = 0; r < runs.length; r++) {
                 var pts = bowRouteRun(runs[r]);
@@ -557,20 +571,19 @@
                 ctx.lineCap = "round";
 
                 // тёмная обводка, чтобы линия читалась на светлых тайлах
-                ctx.strokeStyle = "rgba(3, 12, 20, 0.55)";
-                ctx.lineWidth = isSelected ? 5.2 : 3.8;
+                ctx.strokeStyle = "rgba(3, 12, 20, 0.72)";
+                ctx.lineWidth = isSelected ? 6.2 : 4.8;
                 tracePath(ctx, pts);
                 ctx.stroke();
 
                 ctx.strokeStyle = lineColor;
-                ctx.lineWidth = isSelected ? 2.8 : 1.8;
+                ctx.lineWidth = isSelected ? 3.8 : 2.8;
                 tracePath(ctx, pts);
                 ctx.stroke();
                 ctx.restore();
 
-                drawRouteArrows(ctx, pts,
-                    isSelected ? "#FFE4CC" : "rgba(255, 228, 204, 0.9)",
-                    isSelected ? 7 : 5.5, isSelected ? 90 : 120);
+                drawRouteArrows(ctx, pts, "#FFFFFF",
+                    isSelected ? 9.5 : 8, isSelected ? 85 : 105);
             }
 
             var op = rawPts[0];
@@ -581,10 +594,8 @@
                 drawAirportMarker(ctx, op, route.origin);
                 drawAirportMarker(ctx, dp, route.destination);
             } else {
-                if (op.x >= -margin && op.x <= cw + margin && op.y >= -margin && op.y <= ch + margin)
-                    drawRouteEndpoint(ctx, op, "#EA5B0C");
                 if (dp.x >= -margin && dp.x <= cw + margin && dp.y >= -margin && dp.y <= ch + margin)
-                    drawRouteEndpoint(ctx, dp, "#EA5B0C");
+                    drawRouteEndpoint(ctx, dp, "#FF8C00");
             }
         }
 
@@ -980,15 +991,6 @@
                 origin: msg.origin || null,
                 destination: msg.destination || null
             };
-
-            // Для нескольких найденных маршрутов один раз за сеанс
-            // автоматически подтягиваем фактический трек борта.
-            if (f.route.found && autoTrackBudget > 0 &&
-                !f.flightTrack && !f.flightTrackLoading) {
-                autoTrackBudget--;
-                f.flightTrackLoading = true;
-                sendToHost({ type: "requestTrack", icao24: f.icao24 });
-            }
 
             if (selected === f) refreshInfo();
             window.__aircraftLayer.redraw();

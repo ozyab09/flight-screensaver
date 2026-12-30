@@ -16,6 +16,7 @@ public class FlightRouteService
 
     private readonly HttpClient _httpClient;
     private readonly ConcurrentDictionary<string, (DateTime At, FlightRoute Route)> _cache = new();
+    private readonly SemaphoreSlim _gate = new(4);   // не больше 4 одновременных запросов
 
     public FlightRouteService()
     {
@@ -42,7 +43,17 @@ public class FlightRouteService
             return cached.Route;
         }
 
-        var route = await FetchAsync(normalized, ct);
+        await _gate.WaitAsync(ct);
+        FlightRoute route;
+        try
+        {
+            route = await FetchAsync(normalized, ct);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
         _cache[normalized] = (DateTime.UtcNow, route);
         return route;
     }
