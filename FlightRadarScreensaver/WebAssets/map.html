@@ -323,53 +323,163 @@
             }
         }
 
+        // Геодезическая дуга между двумя точками (как на Flightradar24):
+        // great-circle в координатах, затем проекция в пиксели канвы.
+        function buildGeodesicPath(m, aLat, aLon, bLat, bLon, steps) {
+            var deg = Math.PI / 180;
+            var a1 = aLat * deg, a2 = aLon * deg;
+            var b1 = bLat * deg, b2 = bLon * deg;
+            var p1 = [Math.cos(a1) * Math.cos(a2), Math.cos(a1) * Math.sin(a2), Math.sin(a1)];
+            var p2 = [Math.cos(b1) * Math.cos(b2), Math.cos(b1) * Math.sin(b2), Math.sin(b1)];
+            var dot = p1[0] * p2[0] + p1[1] * p2[1] + p1[2] * p2[2];
+            if (dot > 1) dot = 1; else if (dot < -1) dot = -1;
+            var omega = Math.acos(dot);
+            var sinOmega = Math.sin(omega);
+
+            if (sinOmega < 1e-6) {
+                return [m.latLngToLayerPoint([aLat, aLon]), m.latLngToLayerPoint([bLat, bLon])];
+            }
+
+            var result = [];
+            var prevLon = null;
+            for (var i = 0; i <= steps; i++) {
+                var t = i / steps;
+                var c1 = Math.sin((1 - t) * omega) / sinOmega;
+                var c2 = Math.sin(t * omega) / sinOmega;
+                var x = c1 * p1[0] + c2 * p2[0];
+                var y = c1 * p1[1] + c2 * p2[1];
+                var z = c1 * p1[2] + c2 * p2[2];
+                var lat = Math.atan2(z, Math.sqrt(x * x + y * y)) / deg;
+                var lon = Math.atan2(y, x) / deg;
+                if (prevLon !== null) {
+                    while (lon - prevLon > 180) lon -= 360;
+                    while (lon - prevLon < -180) lon += 360;
+                }
+                prevLon = lon;
+                result.push(m.latLngToLayerPoint([lat, lon]));
+            }
+            return result;
+        }
+
+        function tracePath(ctx, pts) {
+            if (!pts.length) return;
+            ctx.beginPath();
+            ctx.moveTo(pts[0].x, pts[0].y);
+            for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        }
+
+        // Стрелки направления вдоль линии — как на Flightradar24.
+        function drawRouteArrows(ctx, pts, color, size, spacing) {
+            if (pts.length < 2) return;
+
+            var segLens = [];
+            var total = 0;
+            for (var i = 1; i < pts.length; i++) {
+                var dx = pts[i].x - pts[i - 1].x;
+                var dy = pts[i].y - pts[i - 1].y;
+                var len = Math.sqrt(dx * dx + dy * dy);
+                segLens.push(len);
+                total += len;
+            }
+            if (total < spacing * 0.8) return;
+
+            var count = Math.max(1, Math.round(total / spacing));
+            var step = total / count;
+            var seg = 0;
+            var acc = 0;
+
+            for (var k = 0; k < count; k++) {
+                var target = step * (k + 0.5);
+                while (seg < segLens.length - 1 && acc + segLens[seg] < target) {
+                    acc += segLens[seg];
+                    seg++;
+                }
+                if (seg >= segLens.length) break;
+
+                var sl = segLens[seg];
+                if (sl < 1) continue;
+                var t = Math.max(0, Math.min(1, (target - acc) / sl));
+                var p0 = pts[seg];
+                var p1 = pts[seg + 1];
+                var x = p0.x + (p1.x - p0.x) * t;
+                var y = p0.y + (p1.y - p0.y) * t;
+                drawChevronArrow(ctx, x, y, Math.atan2(p1.y - p0.y, p1.x - p0.x), size, color);
+            }
+        }
+
+        function drawChevronArrow(ctx, x, y, angle, size, color) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.rotate(angle);
+            ctx.beginPath();
+            ctx.moveTo(size * 0.62, 0);
+            ctx.lineTo(-size * 0.48, -size * 0.62);
+            ctx.lineTo(-size * 0.2, 0);
+            ctx.lineTo(-size * 0.48, size * 0.62);
+            ctx.closePath();
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.strokeStyle = "rgba(3, 12, 20, 0.85)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.restore();
+        }
+
         function drawRouteFor(ctx, m, f, isSelected) {
             var route = f.route;
             if (!route || !route.found || !route.origin || !route.destination) return;
             if (route.origin.lat == null || route.origin.lon == null ||
                 route.destination.lat == null || route.destination.lon == null) return;
 
-            var op = m.latLngToLayerPoint([route.origin.lat, route.origin.lon]);
-            var dp = m.latLngToLayerPoint([route.destination.lat, route.destination.lon]);
+            var pts = buildGeodesicPath(m,
+                route.origin.lat, route.origin.lon,
+                route.destination.lat, route.destination.lon, 48);
+            if (pts.length < 2) return;
+
+            var lineColor = isSelected ? "#EA5B0C" : "rgba(234, 91, 12, 0.72)";
 
             ctx.save();
+            ctx.lineJoin = "round";
             ctx.lineCap = "round";
-            ctx.setLineDash(isSelected ? [9, 7] : [6, 7]);
 
             // тёмная обводка, чтобы линия читалась на светлых тайлах
             ctx.strokeStyle = "rgba(3, 12, 20, 0.55)";
-            ctx.lineWidth = isSelected ? 5 : 4;
-            ctx.beginPath();
-            ctx.moveTo(op.x, op.y);
-            ctx.lineTo(dp.x, dp.y);
+            ctx.lineWidth = isSelected ? 5.2 : 3.8;
+            tracePath(ctx, pts);
             ctx.stroke();
 
-            ctx.strokeStyle = isSelected ? "#FFD24A" : "rgba(37, 224, 255, 0.9)";
-            ctx.lineWidth = isSelected ? 2.4 : 1.6;
-            ctx.beginPath();
-            ctx.moveTo(op.x, op.y);
-            ctx.lineTo(dp.x, dp.y);
+            ctx.strokeStyle = lineColor;
+            ctx.lineWidth = isSelected ? 2.8 : 1.8;
+            tracePath(ctx, pts);
             ctx.stroke();
             ctx.restore();
+
+            drawRouteArrows(ctx, pts,
+                isSelected ? "#FFE4CC" : "rgba(255, 228, 204, 0.9)",
+                isSelected ? 7 : 5.5, isSelected ? 90 : 120);
+
+            var op = pts[0];
+            var dp = pts[pts.length - 1];
 
             if (isSelected) {
                 drawAirportMarker(ctx, op, route.origin);
                 drawAirportMarker(ctx, dp, route.destination);
             } else {
-                drawRouteEndpoint(ctx, op, "rgba(37, 224, 255, 0.9)");
-                drawRouteEndpoint(ctx, dp, "rgba(37, 224, 255, 0.9)");
+                drawRouteEndpoint(ctx, op, "#EA5B0C");
+                drawRouteEndpoint(ctx, dp, "#EA5B0C");
             }
         }
 
         function drawRouteEndpoint(ctx, p, color) {
             ctx.save();
             ctx.beginPath();
-            ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+            ctx.arc(p.x, p.y, 3.6, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(6, 10, 16, 0.85)";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
             ctx.fillStyle = color;
             ctx.fill();
-            ctx.strokeStyle = "rgba(3, 12, 20, 0.8)";
-            ctx.lineWidth = 1.2;
-            ctx.stroke();
             ctx.restore();
         }
 
@@ -377,41 +487,29 @@
             var flightTrack = f.flightTrack;
             if (!flightTrack || flightTrack.length < 2) return;
 
+            var pts = [];
+            for (var i = 0; i < flightTrack.length; i++) {
+                pts.push(m.latLngToLayerPoint([flightTrack[i].lat, flightTrack[i].lon]));
+            }
+
             ctx.save();
             ctx.lineJoin = "round";
             ctx.lineCap = "round";
 
-            function path() {
-                ctx.beginPath();
-                for (var i = 0; i < flightTrack.length; i++) {
-                    var p = m.latLngToLayerPoint([flightTrack[i].lat, flightTrack[i].lon]);
-                    if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
-                }
-            }
-
             ctx.strokeStyle = "rgba(3, 12, 20, 0.55)";
-            ctx.lineWidth = isSelected ? 5 : 4;
-            path();
+            ctx.lineWidth = isSelected ? 5.2 : 4;
+            tracePath(ctx, pts);
             ctx.stroke();
 
             ctx.strokeStyle = isSelected ? "#FFD24A" : "rgba(255, 210, 74, 0.55)";
-            ctx.lineWidth = isSelected ? 2.4 : 1.5;
-            path();
+            ctx.lineWidth = isSelected ? 2.6 : 1.5;
+            tracePath(ctx, pts);
             ctx.stroke();
-
-            // точки на треке, чтобы было видно направление и сам путь
-            var step = Math.max(1, Math.floor(flightTrack.length / 60));
-            for (var j = 0; j < flightTrack.length; j += step) {
-                var tp = m.latLngToLayerPoint([flightTrack[j].lat, flightTrack[j].lon]);
-                ctx.beginPath();
-                ctx.arc(tp.x, tp.y, isSelected ? 2.4 : 1.8, 0, Math.PI * 2);
-                ctx.fillStyle = isSelected ? "#FFD24A" : "rgba(255, 210, 74, 0.75)";
-                ctx.fill();
-                ctx.strokeStyle = "rgba(3, 12, 20, 0.8)";
-                ctx.lineWidth = 1;
-                ctx.stroke();
-            }
             ctx.restore();
+
+            if (isSelected) {
+                drawRouteArrows(ctx, pts, "rgba(255, 248, 214, 0.95)", 6.5, 120);
+            }
         }
 
         function drawAirportMarker(ctx, p, airport) {
@@ -419,31 +517,40 @@
             if (!code) return;
 
             ctx.save();
+            // маркер аэропорта: тёмный контур + оранжевая точка + светлый ободок
             ctx.beginPath();
-            ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-            ctx.fillStyle = "#FFD24A";
+            ctx.arc(p.x, p.y, 6.5, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(6, 10, 16, 0.88)";
             ctx.fill();
-            ctx.strokeStyle = "rgba(3, 12, 20, 0.9)";
-            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 4.4, 0, Math.PI * 2);
+            ctx.fillStyle = "#EA5B0C";
+            ctx.fill();
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+            ctx.lineWidth = 1.2;
             ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 1.4, 0, Math.PI * 2);
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fill();
 
             ctx.font = "700 10px 'Segoe UI', sans-serif";
-            var bw = ctx.measureText(code).width + 9;
-            var bh = 16;
-            var lx = p.x + 8;
+            var bw = ctx.measureText(code).width + 12;
+            var bh = 18;
+            var lx = p.x + 10;
             var ly = p.y - bh / 2;
 
-            roundRect(ctx, lx, ly, bw, bh, 4);
-            ctx.fillStyle = "rgba(6, 10, 16, 0.82)";
+            roundRect(ctx, lx, ly, bw, bh, 5);
+            ctx.fillStyle = "rgba(10, 14, 20, 0.9)";
             ctx.fill();
-            ctx.strokeStyle = "rgba(255, 210, 74, 0.55)";
-            ctx.lineWidth = 1;
+            ctx.strokeStyle = "rgba(234, 91, 12, 0.9)";
+            ctx.lineWidth = 1.1;
             ctx.stroke();
 
-            ctx.fillStyle = "#FFD24A";
+            ctx.fillStyle = "#FFFFFF";
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
-            ctx.fillText(code, lx + 4.5, ly + bh / 2 + 0.5);
+            ctx.fillText(code, lx + 6, ly + bh / 2 + 0.5);
             ctx.restore();
         }
 
