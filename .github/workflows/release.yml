@@ -61,7 +61,8 @@ jobs:
 
           if (Test-Path 'CHANGELOG.md') {
             $lines = Get-Content 'CHANGELOG.md'
-            $hit = $lines | Select-String -SimpleMatch $version | Select-Object -First 1
+            $plainVersion = $version.TrimStart('v')
+            $hit = $lines | Select-String -Pattern ("^## \[?" + [regex]::Escape($plainVersion) + "\]?") | Select-Object -First 1
             if ($hit) {
               $tail = $lines[($hit.LineNumber - 1)..($lines.Count - 1)]
               $next = $tail | Select-String -Pattern '^## ' | Select-Object -Skip 1 -First 1
