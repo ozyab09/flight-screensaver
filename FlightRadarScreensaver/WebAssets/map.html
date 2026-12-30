@@ -29,6 +29,13 @@
         #aircraft-info .row { display: flex; justify-content: space-between; gap: 16px; font-size: 12px; margin: 4px 0; }
         #aircraft-info .row .k { color: #8E93A0; }
         #aircraft-info .row .v { font-weight: 600; font-variant-numeric: tabular-nums; }
+        #aircraft-info .route { margin-top: 9px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,.1); }
+        #aircraft-info .route .airports { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 700; }
+        #aircraft-info .route .airport { color: #FFD24A; }
+        #aircraft-info .route .arrow { color: #8E93A0; font-weight: 400; }
+        #aircraft-info .route .airport-names { font-size: 10.5px; color: #B4B4BC; margin-top: 3px; line-height: 1.35; }
+        #aircraft-info .route .airline { font-size: 11px; color: #8E93A0; margin-top: 3px; }
+        #aircraft-info .note { font-size: 10px; color: #6E7380; margin-top: 9px; line-height: 1.3; }
         #aircraft-hint {
             position: absolute; z-index: 850; display: none;
             left: 16px; bottom: 16px;
@@ -43,7 +50,7 @@
 <body>
     <div id="map"></div>
     <div id="aircraft-info"></div>
-    <div id="aircraft-hint">Клик по самолёту — подробности</div>
+    <div id="aircraft-hint">Клик по самолёту — маршрут, трек и подробности</div>
 
     <script src="leaflet.js"></script>
     <script>
@@ -76,11 +83,14 @@
         var MAX_RENDERED = 2500;   // предел отрисовки, чтобы не проседать на глобальных зумах
         var MAX_TRAIL = 24;        // длина следа в точках
         var MAX_LABELS = 90;       // предел подписей, иначе кадр превращается в кашу
+        var MAX_AUTO_ROUTES = 5;   // сколько ближайших бортов автоматически показывают маршрут
+        var autoTrackBudget = 3;   // сколько треков автоматически запрашивается за сеанс
 
         var map = null;
         var tileLayer = null;
         var aircraft = null;       // icao24 -> flight
         var selected = null;
+        var selectedPoint = null;
         var infoEl = document.getElementById("aircraft-info");
         var hintEl = document.getElementById("aircraft-hint");
 
@@ -149,6 +159,9 @@
                 var drawn = 0;
                 var labels = 0;
                 var labelRects = [];   // занятые прямоугольники подписей
+
+                // Маршрут и трек выбранного борта — под самолётами
+                drawSelectedRouteAndTrack(ctx, m, labelRects);
 
                 // Следы рисуем первыми, чтобы самолёты были поверх
                 if (showTrails) {
@@ -287,6 +300,151 @@
             if (meters == null) return "";
             var m = Math.round(meters * 0.3048 / 50) * 50;   // кратно 50 м
             return m.toLocaleString("ru-RU") + " м";
+        }
+
+        // Схематичная линия маршрута (аэропорт вылета → аэропорт прилёта),
+        // фактический трек борта и подписи аэропортов.
+        function drawSelectedRouteAndTrack(ctx, m, labelRects) {
+            if (!aircraft) return;
+
+            aircraft.forEach(function (f) {
+                if (f === selected) return;
+                drawRouteFor(ctx, m, f, false);
+            });
+
+            aircraft.forEach(function (f) {
+                if (f === selected) return;
+                drawTrackFor(ctx, m, f, false);
+            });
+
+            if (selected) {
+                drawRouteFor(ctx, m, selected, true);
+                drawTrackFor(ctx, m, selected, true);
+            }
+        }
+
+        function drawRouteFor(ctx, m, f, isSelected) {
+            var route = f.route;
+            if (!route || !route.found || !route.origin || !route.destination) return;
+            if (route.origin.lat == null || route.origin.lon == null ||
+                route.destination.lat == null || route.destination.lon == null) return;
+
+            var op = m.latLngToLayerPoint([route.origin.lat, route.origin.lon]);
+            var dp = m.latLngToLayerPoint([route.destination.lat, route.destination.lon]);
+
+            ctx.save();
+            ctx.lineCap = "round";
+            ctx.setLineDash(isSelected ? [9, 7] : [6, 7]);
+
+            // тёмная обводка, чтобы линия читалась на светлых тайлах
+            ctx.strokeStyle = "rgba(3, 12, 20, 0.55)";
+            ctx.lineWidth = isSelected ? 5 : 4;
+            ctx.beginPath();
+            ctx.moveTo(op.x, op.y);
+            ctx.lineTo(dp.x, dp.y);
+            ctx.stroke();
+
+            ctx.strokeStyle = isSelected ? "#FFD24A" : "rgba(37, 224, 255, 0.9)";
+            ctx.lineWidth = isSelected ? 2.4 : 1.6;
+            ctx.beginPath();
+            ctx.moveTo(op.x, op.y);
+            ctx.lineTo(dp.x, dp.y);
+            ctx.stroke();
+            ctx.restore();
+
+            if (isSelected) {
+                drawAirportMarker(ctx, op, route.origin);
+                drawAirportMarker(ctx, dp, route.destination);
+            } else {
+                drawRouteEndpoint(ctx, op, "rgba(37, 224, 255, 0.9)");
+                drawRouteEndpoint(ctx, dp, "rgba(37, 224, 255, 0.9)");
+            }
+        }
+
+        function drawRouteEndpoint(ctx, p, color) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.strokeStyle = "rgba(3, 12, 20, 0.8)";
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawTrackFor(ctx, m, f, isSelected) {
+            var flightTrack = f.flightTrack;
+            if (!flightTrack || flightTrack.length < 2) return;
+
+            ctx.save();
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+
+            function path() {
+                ctx.beginPath();
+                for (var i = 0; i < flightTrack.length; i++) {
+                    var p = m.latLngToLayerPoint([flightTrack[i].lat, flightTrack[i].lon]);
+                    if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+                }
+            }
+
+            ctx.strokeStyle = "rgba(3, 12, 20, 0.55)";
+            ctx.lineWidth = isSelected ? 5 : 4;
+            path();
+            ctx.stroke();
+
+            ctx.strokeStyle = isSelected ? "#FFD24A" : "rgba(255, 210, 74, 0.55)";
+            ctx.lineWidth = isSelected ? 2.4 : 1.5;
+            path();
+            ctx.stroke();
+
+            // точки на треке, чтобы было видно направление и сам путь
+            var step = Math.max(1, Math.floor(flightTrack.length / 60));
+            for (var j = 0; j < flightTrack.length; j += step) {
+                var tp = m.latLngToLayerPoint([flightTrack[j].lat, flightTrack[j].lon]);
+                ctx.beginPath();
+                ctx.arc(tp.x, tp.y, isSelected ? 2.4 : 1.8, 0, Math.PI * 2);
+                ctx.fillStyle = isSelected ? "#FFD24A" : "rgba(255, 210, 74, 0.75)";
+                ctx.fill();
+                ctx.strokeStyle = "rgba(3, 12, 20, 0.8)";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        function drawAirportMarker(ctx, p, airport) {
+            var code = airport.iata || airport.icao || "";
+            if (!code) return;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+            ctx.fillStyle = "#FFD24A";
+            ctx.fill();
+            ctx.strokeStyle = "rgba(3, 12, 20, 0.9)";
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+
+            ctx.font = "700 10px 'Segoe UI', sans-serif";
+            var bw = ctx.measureText(code).width + 9;
+            var bh = 16;
+            var lx = p.x + 8;
+            var ly = p.y - bh / 2;
+
+            roundRect(ctx, lx, ly, bw, bh, 4);
+            ctx.fillStyle = "rgba(6, 10, 16, 0.82)";
+            ctx.fill();
+            ctx.strokeStyle = "rgba(255, 210, 74, 0.55)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            ctx.fillStyle = "#FFD24A";
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(code, lx + 4.5, ly + bh / 2 + 0.5);
+            ctx.restore();
         }
 
         // Вторая строка подписи. Маршрута «откуда-куда» в бесплатном API OpenSky
@@ -452,7 +610,11 @@
                         verticalRate: f.verticalRate,
                         onGround: !!f.onGround,
                         trail: config.showTrails ? [L.latLng(f.lat, f.lon)] : [],
-                        selected: false
+                        selected: false,
+                        route: null,
+                        routeLoading: false,
+                        flightTrack: null,
+                        flightTrackLoading: false
                     });
                 }
             }
@@ -462,7 +624,16 @@
                 if (!seen[key]) aircraft.delete(key);
             });
 
-            if (selected && !aircraft.has(selected)) { selected = null; hideInfo(); }
+            if (selected && !aircraft.has(selected.icao24)) {
+                selected = null;
+                selectedPoint = null;
+                hideInfo();
+            }
+
+            // Без клика показываем маршруты ближайших бортов в кадре:
+            // в полноэкранной заставке любой клик её закрывает, поэтому
+            // маршрут должен появляться автоматически.
+            autoRequestRoutes();
 
             window.__aircraftLayer.redraw();
 
@@ -471,6 +642,32 @@
                 // setTimeout, а не requestAnimationFrame: в WebView2 rAF может
                 // не срабатывать, когда окно не в фокусе.
                 setTimeout(runDiagnostics, 900);
+            }
+        }
+
+        function autoRequestRoutes() {
+            if (!map || !aircraft) return;
+
+            var bounds = map.getBounds().pad(0.2);
+            var center = map.getCenter();
+            var candidates = [];
+
+            aircraft.forEach(function (f) {
+                if (!f.callsign || f.callsign === f.icao24) return;
+                if (f.route || f.routeLoading) return;
+                if (!bounds.contains(f.latlng)) return;
+                candidates.push(f);
+            });
+
+            candidates.sort(function (a, b) {
+                return a.latlng.distanceTo(center) - b.latlng.distanceTo(center);
+            });
+
+            var count = Math.min(MAX_AUTO_ROUTES, candidates.length);
+            for (var i = 0; i < count; i++) {
+                var f = candidates[i];
+                f.routeLoading = true;
+                sendToHost({ type: "requestRoute", icao24: f.icao24, callsign: f.callsign });
             }
         }
 
@@ -517,22 +714,129 @@
                 if (d < bestDist) { bestDist = d; best = f; }
             });
 
-            if (!best) { selected = null; hideInfo(); return; }
+            if (!best) {
+                selected = null;
+                selectedPoint = null;
+                hideInfo();
+                return;
+            }
 
             if (selected) selected.selected = false;
             selected = best;
             best.selected = true;
-            showInfo(best, e.containerPoint);
+            selectedPoint = { x: e.containerPoint.x, y: e.containerPoint.y };
+            requestAircraftDetails(best);
+            showInfo(best, selectedPoint);
             window.__aircraftLayer.redraw();
         }
 
+        // Маршрут и фактический трек запрашиваются один раз на борт (при клике).
+        function requestAircraftDetails(f) {
+            if (!f.route && !f.routeLoading) {
+                f.routeLoading = true;
+                sendToHost({ type: "requestRoute", icao24: f.icao24, callsign: f.callsign });
+            }
+            if (!f.flightTrack && !f.flightTrackLoading) {
+                f.flightTrackLoading = true;
+                sendToHost({ type: "requestTrack", icao24: f.icao24 });
+            }
+        }
+
+        function onRouteInfo(msg) {
+            var f = aircraft && aircraft.get(msg.icao24);
+            if (!f) return;
+
+            f.routeLoading = false;
+            f.route = {
+                found: !!msg.found,
+                airline: msg.airline || "",
+                callsignIata: msg.callsignIata || "",
+                error: msg.error || "",
+                origin: msg.origin || null,
+                destination: msg.destination || null
+            };
+
+            // Для нескольких найденных маршрутов один раз за сеанс
+            // автоматически подтягиваем фактический трек борта.
+            if (f.route.found && autoTrackBudget > 0 &&
+                !f.flightTrack && !f.flightTrackLoading) {
+                autoTrackBudget--;
+                f.flightTrackLoading = true;
+                sendToHost({ type: "requestTrack", icao24: f.icao24 });
+            }
+
+            if (selected === f) refreshInfo();
+            window.__aircraftLayer.redraw();
+        }
+
+        function onTrackInfo(msg) {
+            var f = aircraft && aircraft.get(msg.icao24);
+            if (!f) return;
+
+            f.flightTrackLoading = false;
+            var out = [];
+            var src = msg.points || [];
+            for (var i = 0; i < src.length; i++) {
+                var p = src[i];
+                if (!p || p.length < 3 || p[1] == null || p[2] == null) continue;
+                out.push({ lat: p[1], lon: p[2] });
+            }
+            f.flightTrack = out;
+
+            if (selected === f) refreshInfo();
+            window.__aircraftLayer.redraw();
+        }
+
+        function refreshInfo() {
+            if (selected && selectedPoint) showInfo(selected, selectedPoint);
+        }
+
+        function routeHtmlFor(f) {
+            if (f.routeLoading) {
+                return '<div class="route"><div class="row"><span class="k">Маршрут</span><span class="v">загрузка…</span></div></div>';
+            }
+
+            if (f.route) {
+                if (f.route.found && f.route.origin && f.route.destination) {
+                    var o = f.route.origin;
+                    var d = f.route.destination;
+                    var oCode = o.iata || o.icao || "?";
+                    var dCode = d.iata || d.icao || "?";
+                    var oName = o.city || o.name || "—";
+                    var dName = d.city || d.name || "—";
+
+                    return '<div class="route">' +
+                        '<div class="airports"><span class="airport">' + esc(oCode) + '</span>' +
+                        '<span class="arrow">→</span><span class="airport">' + esc(dCode) + '</span></div>' +
+                        '<div class="airport-names">' + esc(oName) + ' — ' + esc(dName) + '</div>' +
+                        (f.route.airline ? '<div class="airline">' + esc(f.route.airline) + '</div>' : '') +
+                        '</div>';
+                }
+
+                return '<div class="route"><div class="row"><span class="k">Маршрут</span><span class="v">' +
+                    esc(f.route.error || "нет данных") + '</span></div></div>';
+            }
+
+            return '<div class="route"><div class="row"><span class="k">Маршрут</span><span class="v">—</span></div></div>';
+        }
+
         function showInfo(f, point) {
+            selectedPoint = point;
             var alt = f.altitude != null ? Math.round(f.altitude * 3.28084).toLocaleString("ru-RU") + " ft" : "—";
             var spd = f.velocity != null ? Math.round(f.velocity * 3.6) + " км/ч" : "—";
             var trk = f.track != null ? Math.round(f.track) + "°" : "—";
             var vs = f.verticalRate != null
                 ? (f.verticalRate > 0 ? "+" : "") + Math.round(f.verticalRate * 196.85) + " фут/мин"
                 : "—";
+
+            var trackNote;
+            if (f.flightTrackLoading) {
+                trackNote = "Трек: загрузка…";
+            } else if (f.flightTrack && f.flightTrack.length >= 2) {
+                trackNote = "Трек: " + f.flightTrack.length.toLocaleString("ru-RU") + " точек";
+            } else {
+                trackNote = "Трек: нет данных";
+            }
 
             infoEl.innerHTML =
                 '<div class="callsign">' + esc(f.callsign) + '</div>' +
@@ -543,7 +847,8 @@
                 '<div class="row"><span class="k">Курс</span><span class="v">' + trk + '</span></div>' +
                 '<div class="row"><span class="k">Верт. скорость</span><span class="v">' + vs + '</span></div>' +
                 '<div class="row"><span class="k">На земле</span><span class="v">' + (f.onGround ? "да" : "нет") + '</span></div>' +
-                '<div class="note">Маршрут «откуда-куда» недоступен: в открытом API OpenSky Network его нет.</div>';
+                routeHtmlFor(f) +
+                '<div class="note">' + trackNote + ' · маршрут: adsbdb.com, трек: OpenSky</div>';
 
             infoEl.style.display = "block";
             var w = infoEl.offsetWidth, h = infoEl.offsetHeight;
@@ -591,6 +896,12 @@
                             config.mapStyle = msg.mapStyle;
                             setMapStyle(msg.mapStyle);
                         }
+                        break;
+                    case "routeInfo":
+                        onRouteInfo(msg);
+                        break;
+                    case "trackInfo":
+                        onTrackInfo(msg);
                         break;
                 }
             } catch (err) {

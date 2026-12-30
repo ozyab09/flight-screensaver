@@ -10,6 +10,7 @@ public partial class App : Application
 {
     private SettingsService? _settingsService;
     private OpenSkyService? _openSkyService;
+    private FlightRouteService? _routeService;
 
     public static string CrashLogPath => Path.Combine(
         Path.GetTempPath(), "FlightRadarScreensaver-crash.log");
@@ -91,6 +92,7 @@ public partial class App : Application
         {
             _settingsService = new SettingsService();
             _openSkyService = new OpenSkyService(_settingsService);
+            _routeService = new FlightRouteService();
 
             var cmdLine = new ScreensaverCommandLine(e.Args);
             Log($"Mode={cmdLine.CurrentMode} Hwnd={cmdLine.PreviewWindowHandle}");
@@ -121,14 +123,19 @@ public partial class App : Application
 
     private void RunScreensaver(ScreensaverCommandLine cmdLine)
     {
-        var window = new ScreensaverWindow(_settingsService!, _openSkyService!, cmdLine);
+        var window = new ScreensaverWindow(_settingsService!, _openSkyService!, _routeService!, cmdLine);
         window.Show();
     }
 
     private void RunPreview(ScreensaverCommandLine cmdLine)
     {
-        var window = new ScreensaverWindow(_settingsService!, _openSkyService!, cmdLine);
-        window.Show();
+        // Windows запускает /p <hwnd> для мини-предпросмотра внутри диалога
+        // «Параметры экранной заставки», в том числе сразу после выхода из
+        // полноэкранной /s по движению мыши. Мини-окно здесь не показываем:
+        // пользователь ожидает полного завершения заставки, а не окна
+        // предпросмотра. Просто выходим.
+        Log($"Preview mode suppressed (hwnd={cmdLine.PreviewWindowHandle})");
+        Shutdown(0);
     }
 
     private void RunConfigure(ScreensaverCommandLine cmdLine)

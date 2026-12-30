@@ -1,5 +1,7 @@
 using FlightRadarScreensaver.Models;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using System.Globalization;
 using System.Net.Http;
 
 namespace FlightRadarScreensaver.Services;
@@ -52,6 +54,89 @@ public class OpenSkyService
             App.Log("OpenSky request FAILED: " + ex.Message);
             return new List<FlightData>();
         }
+    }
+
+    /// <summary>
+    /// Фактическая траектория текущего рейса борта: массив точек пути
+    /// (время, широта, долгота, высота, курс, на земле). Запрашивается
+    /// только для выбранного по клику самолёта — не для всех сразу.
+    /// </summary>
+    public async Task<List<TrackPoint>> GetTrackAsync(string icao24, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(icao24)) return new List<TrackPoint>();
+
+        var url = $"https://opensky-network.org/api/tracks/all?icao24={Uri.EscapeDataString(icao24)}&time=0";
+
+        try
+        {
+            var json = await _httpClient.GetStringAsync(url, ct);
+            var root = JObject.Parse(json);
+            var path = root["path"] as JArray;
+            var points = new List<TrackPoint>();
+
+            if (path != null)
+            {
+                foreach (var item in path)
+                {
+                    if (item is not JArray p || p.Count < 3) continue;
+
+                    var lat = TryGetDouble(p[1]);
+                    var lon = TryGetDouble(p[2]);
+                    if (lat == null || lon == null) continue;
+
+                    points.Add(new TrackPoint
+                    {
+                        Time = p[0].Type == JTokenType.Integer ? p[0].Value<long>() : 0,
+                        Latitude = lat.Value,
+                        Longitude = lon.Value,
+                        Altitude = p.Count > 3 ? TryGetDouble(p[3]) : null,
+                        TrueTrack = p.Count > 4 ? TryGetDouble(p[4]) : null,
+                        OnGround = p.Count > 5 && p[5].Type == JTokenType.Boolean && p[5].Value<bool>()
+                    });
+                }
+            }
+
+            App.Log($"OpenSky track {icao24}: {points.Count} points");
+            return SimplifyTrack(points, 1200);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            App.Log($"OpenSky track FAILED ({icao24}): {ex.Message}");
+            return new List<TrackPoint>();
+        }
+    }
+
+    private static List<TrackPoint> SimplifyTrack(List<TrackPoint> points, int maxPoints)
+    {
+        if (points.Count <= maxPoints) return points;
+
+        var result = new List<TrackPoint>(maxPoints);
+        var stride = (points.Count - 1) / (double)(maxPoints - 1);
+        for (int i = 0; i < maxPoints; i++)
+        {
+            var index = (int)Math.Round(i * stride);
+            if (index < 0) index = 0;
+            if (index >= points.Count) index = points.Count - 1;
+            result.Add(points[index]);
+        }
+        return result;
+    }
+
+    private static double? TryGetDouble(JToken? token)
+    {
+        if (token == null || token.Type == JTokenType.Null) return null;
+
+        if (token.Type == JTokenType.Integer || token.Type == JTokenType.Float)
+            return token.Value<double>();
+
+        return double.TryParse(token.ToString(), NumberStyles.Float,
+            CultureInfo.InvariantCulture, out var value)
+            ? value
+            : null;
     }
 
     /// <summary>

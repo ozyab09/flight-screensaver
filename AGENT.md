@@ -62,9 +62,11 @@ App.xaml.cs                          точка входа, разбор реж�
 Models/
   Settings.cs                        настройки + пресеты городов (только для /city)
   FlightData.cs                      разбор ответа OpenSky (17 полей на борт)
+  FlightRoute.cs                     аэропорты, маршрут рейса, точка трека
 Services/
   ScreensaverCommandLine.cs          разбор аргументов и режим предпросмотра
-  OpenSkyService.cs                  HTTP-клиент, bounding box, лимит бортов
+  OpenSkyService.cs                  HTTP-клиент, bounding box, лимит бортов, трек
+  FlightRouteService.cs              маршрут рейса через api.adsbdb.com + кэш
   SettingsService.cs                 чтение/запись %LOCALAPPDATA%\...\settings.json
 Views/
   ScreensaverWindow.xaml(.cs)        полноэкранная заставка
@@ -85,6 +87,12 @@ C# формирует JSON                     PostWebMessageAsJson("init" | "up
 map.html                              init   → строит карту, отвечает mapReady
         ↓                             updateFlights → рисует борта
 WebMessageReceived                    mapReady | tilesOk | error | diag
+        ↑
+requestRoute / requestTrack           клик по самолёту
+        ↓
+C# -> adsbdb (маршрут, кэш) / OpenSky tracks
+        ↓
+routeInfo / trackInfo                 карточка и линии на canvas
 ```
 
 Обратный канал нужен для снятия экрана загрузки и диагностики.
@@ -98,9 +106,10 @@ WebMessageReceived                    mapReady | tilesOk | error | diag
    относительный URI ищется от папки разметки (`views/assets/app.ico`).
    Используется `App.LoadAppIcon()`.
 4. **WebView2 — HWND-элемент**, он перехватывает мышь и клавиатуру.
-   Маршрутизированные события WPF до окна не доходят, поэтому ввод
-   подключён через `AddHandler(..., handledEventsToo: true)` и опрос позиции
-   курсора `GetCursorPos`. Обычные подписки в XAML не работают.
+   Маршрутизированные события WPF до окна не доходят, поэтому выход по
+   любому вводу определяется через `GetLastInputInfo` (ловит клавишу, клик
+   и движение в сессии) плюс опрос позиции курсора `GetCursorPos` как
+   запасной путь. Обычные подписки в XAML не работают;
    `Window_MouseMove` оставлен как запасной путь, если `GetCursorPos`
    недоступен.
 5. **`GetCursorPos` требует интерактивного window station.** В CI, сервисах

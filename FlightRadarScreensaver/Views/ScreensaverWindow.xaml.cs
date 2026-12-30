@@ -16,16 +16,21 @@ public partial class ScreensaverWindow : Window
 {
     private readonly SettingsService _settingsService;
     private readonly OpenSkyService _openSkyService;
+    private readonly FlightRouteService _routeService;
     private readonly ScreensaverCommandLine _cmdLine;
 
     private readonly DispatcherTimer _updateTimer;
     private readonly DispatcherTimer _hideInfoTimer;
     private readonly DispatcherTimer _loadTimeoutTimer;
 
-    // Опрос позиции курсора: единственный способ поймать движение мыши
-    // поверх WebView2, т.к. это отдельное HWND и оно съедает мышиные события WPF.
+    // Опрос позиции курсора и системного времени последнего ввода: WebView2 —
+    // отдельное HWND и перехватывает клавиатуру/мышь, поэтому события WPF
+    // до окна не доходят. GetLastInputInfo ловит любой ввод (клавиша, клик,
+    // движение) на уровне сессии, GetCursorPos остаётся запасным вариантом.
     private readonly DispatcherTimer _cursorTimer;
     private bool _cursorPrimed;
+    private bool _lastInputPrimed;
+    private uint _lastInputTick;
     private bool _mouseSeen;
     private Point _lastMousePoint;
     private int _cursorX, _cursorY;
@@ -40,12 +45,13 @@ public partial class ScreensaverWindow : Window
         && !_cmdLine.IsTestPreview;
 
     public ScreensaverWindow(SettingsService settingsService, OpenSkyService openSkyService,
-                             ScreensaverCommandLine cmdLine)
+                             FlightRouteService routeService, ScreensaverCommandLine cmdLine)
     {
         InitializeComponent();
 
         _settingsService = settingsService;
         _openSkyService = openSkyService;
+        _routeService = routeService;
         _cmdLine = cmdLine;
 
         var interval = TimeSpan.FromSeconds(_settingsService.Current.UpdateIntervalSeconds);
@@ -143,34 +149,67 @@ public partial class ScreensaverWindow : Window
         ResizeMode = ResizeMode.NoResize;
         Topmost = true;
 
-        // Выход по движению мыши — основной сценарий для заставки
+        // Запоминаем состояние ввода в момент старта: дальше любой новый ввод
+        // (клавиша, клик или движение мыши) должен закрыть заставку.
+        if (TryGetLastInputTick(out var inputTick))
+        {
+            _lastInputPrimed = true;
+            _lastInputTick = inputTick;
+        }
+        if (GetCursorPos(out var initialPoint))
+        {
+            _cursorPrimed = true;
+            _cursorX = initialPoint.X;
+            _cursorY = initialPoint.Y;
+        }
+
         _cursorTimer.Start();
     }
 
     /// <summary>
-    /// Сверяет текущую позицию курсора с предыдущей. Работает независимо от
-    /// фокуса окна и от того, перехватил ли WebView2 мышиные события WPF.
+    /// Сверяет системное время последнего ввода и позицию курсора. Работает
+    /// независимо от фокуса окна и от того, перехватил ли WebView2 ввод.
     /// </summary>
     private void CheckCursorMovement()
     {
-        if (_closing || !GetCursorPos(out var p)) return;
+        if (_closing) return;
 
         // В окне предпросмотра закрываем не на любое движение (иначе нельзя
         // навести курсор и кликнуть по самолёту), а когда курсор уведён
         // за пределы окна.
         if (_cmdLine.IsTestPreview)
         {
+            if (!GetCursorPos(out var previewPoint)) return;
+
             if (!_cursorPrimed)
             {
                 _cursorPrimed = true;
                 return;
             }
 
-            if (!IsCursorInsideWindow(p))
+            if (!IsCursorInsideWindow(previewPoint))
                 ExitScreensaver("курсор уведён за окно предпросмотра");
 
             return;
         }
+
+        // Любой ввод в сессии: нажатие клавиши, кнопка мыши, движение.
+        if (TryGetLastInputTick(out var currentTick))
+        {
+            if (!_lastInputPrimed)
+            {
+                _lastInputPrimed = true;
+                _lastInputTick = currentTick;
+            }
+            else if (currentTick != _lastInputTick)
+            {
+                ExitScreensaver("user input (keyboard/mouse)");
+                return;
+            }
+        }
+
+        // Запасной путь, если GetLastInputInfo недоступен.
+        if (!GetCursorPos(out var p)) return;
 
         if (!_cursorPrimed)
         {
@@ -373,11 +412,123 @@ private async Task LogPageDiagnosticsAsync()
                 App.Log("mapReady received from page");
                 Dispatcher.Invoke(() => RevealMap("mapReady"));
             }
+            else if (type == "requestRoute")
+            {
+                var icao24 = obj["icao24"]?.Value<string>() ?? "";
+                var callsign = obj["callsign"]?.Value<string>() ?? "";
+                _ = HandleRouteRequestAsync(icao24, callsign);
+            }
+            else if (type == "requestTrack")
+            {
+                var icao24 = obj["icao24"]?.Value<string>() ?? "";
+                _ = HandleTrackRequestAsync(icao24);
+            }
         }
         catch (Exception ex)
         {
             App.Log("WebMessage parse error: " + ex.Message);
         }
+    }
+
+    private async Task HandleRouteRequestAsync(string icao24, string callsign)
+    {
+        if (_closing) return;
+
+        try
+        {
+            var route = await _routeService.GetRouteAsync(callsign, icao24);
+            if (_closing) return;
+
+            PostToPage(new
+            {
+                type = "routeInfo",
+                icao24,
+                callsign,
+                found = route.Found,
+                airline = route.Airline,
+                callsignIata = route.CallsignIata,
+                error = route.Error,
+                origin = ToPayload(route.Origin),
+                destination = ToPayload(route.Destination)
+            });
+        }
+        catch (Exception ex)
+        {
+            App.Log("Route request FAILED: " + ex.Message);
+            PostToPage(new
+            {
+                type = "routeInfo",
+                icao24,
+                callsign,
+                found = false,
+                error = "Не удалось получить маршрут"
+            });
+        }
+    }
+
+    private static object? ToPayload(AirportInfo? airport)
+    {
+        if (airport == null) return null;
+
+        return new
+        {
+            iata = airport.Iata,
+            icao = airport.Icao,
+            name = airport.Name,
+            city = airport.City,
+            country = airport.Country,
+            lat = airport.Latitude,
+            lon = airport.Longitude
+        };
+    }
+
+    private async Task HandleTrackRequestAsync(string icao24)
+    {
+        if (_closing) return;
+
+        try
+        {
+            var points = await _openSkyService.GetTrackAsync(icao24);
+            if (_closing) return;
+
+            PostToPage(new
+            {
+                type = "trackInfo",
+                icao24,
+                points = points.Select(p => new object?[]
+                {
+                    p.Time, p.Latitude, p.Longitude, p.Altitude, p.TrueTrack, p.OnGround
+                }).ToList()
+            });
+        }
+        catch (Exception ex)
+        {
+            App.Log("Track request FAILED: " + ex.Message);
+            PostToPage(new
+            {
+                type = "trackInfo",
+                icao24,
+                points = Array.Empty<object>()
+            });
+        }
+    }
+
+    private void PostToPage(object payload)
+    {
+        if (_closing) return;
+
+        Dispatcher.Invoke(() =>
+        {
+            if (_closing) return;
+            try
+            {
+                WebView.CoreWebView2?.PostWebMessageAsJson(JsonConvert.SerializeObject(payload));
+            }
+            catch (Exception ex)
+            {
+                App.Log("PostWebMessageAsJson FAILED: " + ex.Message);
+            }
+        });
     }
 
     /// <summary>Снимает экран загрузки и стартует опрос данных.</summary>
@@ -617,6 +768,33 @@ private async Task LogPageDiagnosticsAsync()
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    private static bool TryGetLastInputTick(out uint tick)
+    {
+        var info = new LASTINPUTINFO
+        {
+            cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO))
+        };
+
+        if (GetLastInputInfo(ref info))
+        {
+            tick = info.dwTime;
+            return true;
+        }
+
+        tick = 0;
+        return false;
+    }
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT lpPoint);
