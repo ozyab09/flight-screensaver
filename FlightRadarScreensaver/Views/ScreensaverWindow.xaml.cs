@@ -22,6 +22,21 @@ public partial class ScreensaverWindow : Window
     private readonly DispatcherTimer _updateTimer;
     private readonly DispatcherTimer _hideInfoTimer;
     private readonly DispatcherTimer _loadTimeoutTimer;
+    private readonly TimeSpan _baseUpdateInterval;
+    private List<FlightData>? _lastFlights;
+
+    private sealed class CachedFlights
+    {
+        public DateTime SavedAtUtc { get; set; }
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+        public int Zoom { get; set; }
+        public List<FlightData> Flights { get; set; } = new();
+    }
+
+    private static readonly string FlightsCachePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "FlightRadarScreensaver", "flights-cache.json");
 
     // Опрос позиции курсора и системного времени последнего ввода: WebView2 —
     // отдельное HWND и перехватывает клавиатуру/мышь, поэтому события WPF
@@ -54,8 +69,9 @@ public partial class ScreensaverWindow : Window
         _routeService = routeService;
         _cmdLine = cmdLine;
 
-        var interval = TimeSpan.FromSeconds(_settingsService.Current.UpdateIntervalSeconds);
-        _updateTimer = new DispatcherTimer { Interval = interval };
+        _baseUpdateInterval = TimeSpan.FromSeconds(
+            Math.Max(5, _settingsService.Current.UpdateIntervalSeconds));
+        _updateTimer = new DispatcherTimer { Interval = _baseUpdateInterval };
         _updateTimer.Tick += async (_, _) => await UpdateFlightsAsync();
 
         _hideInfoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
@@ -548,6 +564,18 @@ private async Task LogPageDiagnosticsAsync()
 
         if (!_updateTimer.IsEnabled)
         {
+            var s = _settingsService.Current;
+            _lastFlights = LoadCachedFlights(s.Latitude, s.Longitude, s.Zoom);
+            if (_lastFlights is { Count: > 0 })
+            {
+                PostFlightsToPage(_lastFlights);
+                if (!_cmdLine.IsTestPreview)
+                {
+                    InfoCount.Text = $"Показаны последние данные: {_lastFlights.Count}";
+                    InfoUpdated.Text = "Обновление данных…";
+                }
+            }
+
             _updateTimer.Start();
             _ = UpdateFlightsAsync();
         }
@@ -567,6 +595,91 @@ private async Task LogPageDiagnosticsAsync()
         _hideInfoTimer.Start();
     }
 
+    private void PostFlightsToPage(List<FlightData> flights)
+    {
+        if (_closing) return;
+
+        var payload = new
+        {
+            type = "updateFlights",
+            flights = flights.Select(f => new
+            {
+                icao24 = f.Icao24,
+                callsign = f.DisplayCallsign,
+                lat = f.Latitude,
+                lon = f.Longitude,
+                altitude = f.BaroAltitude,
+                velocity = f.Velocity,
+                track = f.TrueTrack,
+                verticalRate = f.VerticalRate,
+                onGround = f.OnGround,
+                originCountry = f.OriginCountry
+            }).ToList()
+        };
+
+        Dispatcher.Invoke(() =>
+        {
+            if (_closing) return;
+            try
+            {
+                WebView.CoreWebView2?.PostWebMessageAsJson(JsonConvert.SerializeObject(payload));
+            }
+            catch (Exception ex)
+            {
+                App.Log("PostWebMessageAsJson FAILED: " + ex.Message);
+            }
+        });
+    }
+
+    private static List<FlightData>? LoadCachedFlights(double lat, double lon, int zoom)
+    {
+        try
+        {
+            if (!File.Exists(FlightsCachePath)) return null;
+
+            var cached = JsonConvert.DeserializeObject<CachedFlights>(File.ReadAllText(FlightsCachePath));
+            if (cached?.Flights == null || cached.Flights.Count == 0) return null;
+            if (Math.Abs(cached.Latitude - lat) > 0.01
+                || Math.Abs(cached.Longitude - lon) > 0.01
+                || cached.Zoom != zoom)
+                return null;
+            if (DateTime.UtcNow - cached.SavedAtUtc > TimeSpan.FromHours(24)) return null;
+
+            App.Log($"Flights cache loaded: {cached.Flights.Count} aircraft, saved {cached.SavedAtUtc:HH:mm:ss} UTC");
+            return cached.Flights;
+        }
+        catch (Exception ex)
+        {
+            App.Log("Flights cache load failed: " + ex.Message);
+            return null;
+        }
+    }
+
+    private static void SaveCachedFlights(List<FlightData> flights, double lat, double lon, int zoom)
+    {
+        try
+        {
+            if (flights.Count == 0) return;
+
+            var dir = Path.GetDirectoryName(FlightsCachePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            var cached = new CachedFlights
+            {
+                SavedAtUtc = DateTime.UtcNow,
+                Latitude = lat,
+                Longitude = lon,
+                Zoom = zoom,
+                Flights = flights
+            };
+            File.WriteAllText(FlightsCachePath, JsonConvert.SerializeObject(cached));
+        }
+        catch (Exception ex)
+        {
+            App.Log("Flights cache save failed: " + ex.Message);
+        }
+    }
+
     private async Task UpdateFlightsAsync()
     {
         if (_closing) return;
@@ -578,49 +691,81 @@ private async Task LogPageDiagnosticsAsync()
 
         try
         {
-            var flights = await _openSkyService.GetFlightsAsync(
+            var result = await _openSkyService.GetFlightsAsync(
                 s.Latitude, s.Longitude, s.Zoom, token);
 
             if (_closing || token.IsCancellationRequested) return;
 
-            App.Log($"OpenSky: {flights.Count} aircraft in view (zoom {s.Zoom})");
-
-            var payload = new
+            if (result.Success)
             {
-                type = "updateFlights",
-                flights = flights.Select(f => new
-                {
-                    icao24 = f.Icao24,
-                    callsign = f.DisplayCallsign,
-                    lat = f.Latitude,
-                    lon = f.Longitude,
-                    altitude = f.BaroAltitude,
-                    velocity = f.Velocity,
-                    track = f.TrueTrack,
-                    verticalRate = f.VerticalRate,
-                    onGround = f.OnGround,
-                    originCountry = f.OriginCountry
-                }).ToList()
-            };
-
-            Dispatcher.Invoke(() =>
-            {
-                if (_closing) return;
-                try
-                {
-                    WebView.CoreWebView2?.PostWebMessageAsJson(JsonConvert.SerializeObject(payload));
-                }
-                catch (Exception ex)
-                {
-                    App.Log("PostWebMessageAsJson FAILED: " + ex.Message);
-                }
+                var flights = result.Flights;
+                _lastFlights = flights;
+                _updateTimer.Interval = _baseUpdateInterval;
+                SaveCachedFlights(flights, s.Latitude, s.Longitude, s.Zoom);
+                App.Log($"OpenSky: {flights.Count} aircraft in view (zoom {s.Zoom})");
+                PostFlightsToPage(flights);
 
                 if (!_cmdLine.IsTestPreview)
                 {
-                    InfoCount.Text = $"Самолётов в зоне: {flights.Count}";
-                    InfoUpdated.Text = $"Обновлено: {DateTime.Now:HH:mm:ss}";
+                    Dispatcher.Invoke(() =>
+                    {
+                        InfoCount.Text = $"Самолётов в зоне: {flights.Count}";
+                        InfoUpdated.Text = $"Обновлено: {DateTime.Now:HH:mm:ss}";
+                    });
                 }
-            });
+                return;
+            }
+
+            App.Log("OpenSky update failed: " + result.Error + (result.RateLimited ? " (rate limited)" : ""));
+
+            // Не очищаем карту при ошибке: оставляем последние успешные данные,
+            // а при первом запуске — кэш с диска или запасной источник adsb.lol.
+            var kept = _lastFlights ?? LoadCachedFlights(s.Latitude, s.Longitude, s.Zoom);
+            if (kept != null && _lastFlights == null)
+            {
+                _lastFlights = kept;
+                PostFlightsToPage(kept);
+            }
+
+            if (kept == null)
+            {
+                var fallback = await _openSkyService.GetFallbackFlightsAsync(
+                    s.Latitude, s.Longitude, s.Zoom, token);
+                if (_closing || token.IsCancellationRequested) return;
+
+                if (fallback.Count > 0)
+                {
+                    kept = fallback;
+                    _lastFlights = kept;
+                    SaveCachedFlights(kept, s.Latitude, s.Longitude, s.Zoom);
+                    PostFlightsToPage(kept);
+                }
+            }
+
+            var nextInterval = result.RateLimited
+                ? TimeSpan.FromMinutes(10)
+                : TimeSpan.FromSeconds(Math.Min(300, Math.Max(30, _updateTimer.Interval.TotalSeconds * 2)));
+            _updateTimer.Interval = nextInterval;
+            App.Log($"OpenSky: next attempt in {nextInterval.TotalSeconds:F0}s");
+
+            if (!_cmdLine.IsTestPreview)
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    if (kept != null && kept.Count > 0)
+                    {
+                        InfoCount.Text = result.RateLimited
+                            ? $"OpenSky: лимит запросов — показаны последние данные ({kept.Count})"
+                            : $"OpenSky недоступен — показаны последние данные ({kept.Count})";
+                        InfoUpdated.Text = $"Обновлено: {DateTime.Now:HH:mm:ss}";
+                    }
+                    else
+                    {
+                        InfoCount.Text = result.RateLimited ? "OpenSky: лимит запросов" : "Ошибка получения данных";
+                        InfoUpdated.Text = DateTime.Now.ToString("HH:mm:ss");
+                    }
+                });
+            }
         }
         catch (OperationCanceledException)
         {
