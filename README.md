@@ -39,7 +39,7 @@
 ### Скачать готовое
 
 1. Скачайте архив
-   [`FlightRadarScreensaver-v1.1.0-win-x64.zip`](https://github.com/ozyab09/flight-screensaver/releases/latest)
+   [`FlightRadarScreensaver-v1.1.1-win-x64.zip`](https://github.com/ozyab09/flight-screensaver/releases/latest)
    из раздела [Releases](https://github.com/ozyab09/flight-screensaver/releases)
 2. Распакуйте в любую папку
 3. Запустите **`install.bat`** от имени администратора
@@ -152,7 +152,7 @@ Copy-Item publish/FlightRadarScreensaver.scr `
 | | |
 |---|---|
 | ОС | Windows 10 1809+ / Windows 11, x64 |
-| .NET 8 Desktop Runtime | входит в self-contained-сборку; на Windows 11 предустановлен |
+| .NET 8 Desktop Runtime | требуется для релизной сборки (для варианта без .NET — self-contained сборка, см. ниже) |
 | WebView2 Runtime | предустановлен в Windows 11; на Windows 10 подтягивается автоматически |
 | Интернет | тайлы карты и API |
 

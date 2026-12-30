@@ -205,9 +205,11 @@ routeInfo / trackInfo                 карточка и линии на canvas
 restore → build (Release) → publish → создание `.scr` → **проверка 10
 обязательных файлов** (иначе exit 1) → zip → `upload-artifact`.
 
-`.github/workflows/release.yml` — при пуше тега `v*`: self-contained сборка
-`win-x64`, `.scr`, README, LICENSE, заметки из `CHANGELOG.md`, публикация
-GitHub Release через `softprops/action-gh-release`.
+`.github/workflows/release.yml` — при пуше тега `v*`: framework-dependent
+сборка `win-x64`, `.scr`, чистый архив (только файлы для работы заставки и
+`install.bat`, без `.pdb`, XML-документации, README/LICENSE и вложенной
+папки `publish`), заметки из `CHANGELOG.md`, публикация GitHub Release через
+`softprops/action-gh-release`.
 
 Правила работы с `main`:
 
