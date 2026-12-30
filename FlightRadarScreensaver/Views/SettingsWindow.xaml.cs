@@ -139,6 +139,7 @@ public partial class SettingsWindow : Window
         var preview = new ScreensaverWindow(
             _settingsService,
             new OpenSkyService(_settingsService),
+            new FlightRouteService(),
             ScreensaverCommandLine.ForTestPreview())
         {
             WindowStartupLocation = WindowStartupLocation.CenterOwner
