@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [1.1.2] — 2026-12-30
+
+### Изменено
+- Маршруты на карте перерисованы в стиле Flightradar24: плавная геодезическая
+  дуга оранжевого цвета со стрелками направления вдоль линии.
+- Метки аэропортов выбранного рейса оформлены аккуратнее; трек борта также
+  показывает направление стрелками.
+
 ## [1.1.1] — 2026-12-30
 
 ### Исправлено
@@ -58,7 +66,8 @@
 - Настройки: координаты вручную, масштаб, подписи и следы.
 - Установщик `install.bat`.
 
-[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/ozyab09/flight-screensaver/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.2
 [1.1.1]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.1
 [1.1.0]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.1.0
 [1.0.0]: https://github.com/ozyab09/flight-screensaver/releases/tag/v1.0.0
